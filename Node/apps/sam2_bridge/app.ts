@@ -104,6 +104,7 @@ class Sam2Bridge extends ApplicationController {
     components: {
         mediaReceiver?: MediaReceiver;
         sam2InputReader?: MessageReader;
+        sam2LegacyInputReader?: MessageReader;
     } = {};
 
     private pipelines: PipelineState[] = [];
@@ -132,6 +133,9 @@ class Sam2Bridge extends ApplicationController {
     registerComponents(): void {
         this.components.mediaReceiver = new MediaReceiver(this.scene);
         this.components.sam2InputReader = new MessageReader(this.scene, this.inputNetworkId);
+        if (this.inputNetworkId !== this.resultNetworkId) {
+            this.components.sam2LegacyInputReader = new MessageReader(this.scene, this.resultNetworkId);
+        }
     }
 
     definePipeline(): void {
@@ -186,17 +190,31 @@ class Sam2Bridge extends ApplicationController {
         );
 
         this.components.sam2InputReader?.on('data', (msg: { message: Buffer }) => {
-            this.log(`SAM2 input reader received ${msg.message?.byteLength ?? 0} byte(s).`);
+            this.log(`SAM2 input reader received ${msg.message?.byteLength ?? 0} byte(s) on NetworkId ${this.inputNetworkId}.`);
+            this.handleSam2Input(msg);
+        });
+
+        this.components.sam2LegacyInputReader?.on('data', (msg: { message: Buffer }) => {
+            this.log(`SAM2 legacy input reader received ${msg.message?.byteLength ?? 0} byte(s) on NetworkId ${this.resultNetworkId}.`);
             this.handleSam2Input(msg);
         });
 
         this.scene.on('OnMessage', (msg: { networkId?: { a: number; b: number }; message?: Buffer }) => {
-            if (msg.networkId?.a === 0 && msg.networkId?.b === this.inputNetworkId) {
+            if (msg.networkId?.a !== 0) {
+                return;
+            }
+
+            if (msg.networkId.b === this.inputNetworkId) {
                 this.log(`SAM2 raw input message observed on NetworkId ${this.inputNetworkId}.`);
+            } else if (msg.networkId.b === this.resultNetworkId) {
+                this.log(`SAM2 raw legacy/result message observed on NetworkId ${this.resultNetworkId}.`);
             }
         });
 
         this.log(`SAM2 input listener registered on NetworkId ${this.inputNetworkId}.`);
+        if (this.inputNetworkId !== this.resultNetworkId) {
+            this.log(`SAM2 legacy input fallback registered on NetworkId ${this.resultNetworkId}.`);
+        }
 
         const shutdown = () => {
             if (this.shuttingDown) {
