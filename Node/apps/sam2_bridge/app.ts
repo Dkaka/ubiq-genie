@@ -1,5 +1,6 @@
 import { ApplicationController } from '../../components/application';
 import { MediaReceiver } from '../../components/media_receiver';
+import { MessageReader } from '../../components/message_reader';
 import { NetworkId } from '@ucl-vr/ubiq';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import path from 'path';
@@ -30,6 +31,16 @@ interface PolygonResult {
     label?: string;
     confidence?: number;
     points: NormalizedPoint[];
+}
+
+interface Sam2InputMessage {
+    type?: string;
+    action?: string;
+    key?: string;
+    data?: string;
+    x?: number;
+    y?: number;
+    label?: number;
 }
 
 interface PythonResponse {
@@ -92,6 +103,7 @@ const DEFAULT_RESULT_NETWORK_ID = 101;
 class Sam2Bridge extends ApplicationController {
     components: {
         mediaReceiver?: MediaReceiver;
+        sam2InputReader?: MessageReader;
     } = {};
 
     private pipelines: PipelineState[] = [];
@@ -101,6 +113,10 @@ class Sam2Bridge extends ApplicationController {
 
     private get resultNetworkId(): number {
         return Number(nconf.get('resultNetworkId') ?? nconf.get('sam2:networkId') ?? DEFAULT_RESULT_NETWORK_ID);
+    }
+
+    private get inputNetworkId(): number {
+        return Number(nconf.get('inputNetworkId') ?? nconf.get('sam2:inputNetworkId') ?? this.resultNetworkId);
     }
 
     start(): void {
@@ -115,6 +131,7 @@ class Sam2Bridge extends ApplicationController {
 
     registerComponents(): void {
         this.components.mediaReceiver = new MediaReceiver(this.scene);
+        this.components.sam2InputReader = new MessageReader(this.scene, this.inputNetworkId);
     }
 
     definePipeline(): void {
@@ -168,6 +185,10 @@ class Sam2Bridge extends ApplicationController {
             },
         );
 
+        this.components.sam2InputReader?.on('data', (msg: { message: Buffer }) => {
+            this.handleSam2Input(msg);
+        });
+
         const shutdown = () => {
             if (this.shuttingDown) {
                 return;
@@ -183,6 +204,39 @@ class Sam2Bridge extends ApplicationController {
 
         process.on('SIGINT', shutdown);
         process.on('SIGTERM', shutdown);
+    }
+
+    private handleSam2Input(msg: { message: Buffer }): void {
+        let input: Sam2InputMessage;
+        try {
+            const raw = JSON.parse(msg.message.toString());
+            input = typeof raw.data === 'string' && raw.data.startsWith('{')
+                ? JSON.parse(raw.data)
+                : raw;
+        } catch (err) {
+            this.log(`Ignoring invalid SAM2 input message: ${err}`, 'warning');
+            return;
+        }
+
+        const pipeline = this.pipelines.find((candidate) => candidate.config.source === 'sam2');
+        if (!pipeline?.process?.stdin.writable) {
+            this.log('SAM2 input received but Python stdin is not writable.', 'warning');
+            return;
+        }
+
+        const control = {
+            type: 'input',
+            action: input.action ?? input.type ?? input.data,
+            key: input.key,
+            data: input.data,
+            x: input.x,
+            y: input.y,
+            label: input.label,
+            timestampMs: Date.now(),
+        };
+
+        pipeline.process.stdin.write(JSON.stringify(control) + '\n');
+        this.log(`Forwarded SAM2 input action=${control.action ?? 'unknown'} key=${control.key ?? ''}`);
     }
 
     private readPipelineConfig(configKey: string, defaultSource: string, defaultTrackId: string): PipelineConfig {

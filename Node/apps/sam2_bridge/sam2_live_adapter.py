@@ -5,6 +5,7 @@ Streaming SAM2 adapter for Ubiq Genie.
 Protocol from Node:
   JSON header line with width, height, byteLength, requestId, peerId
   followed by one raw I420 frame payload.
+  Or a JSON control line with type=input for remote clicks / confirm actions.
 
 Protocol to Node:
   one JSON line per frame with requestId, peerId, source, trackId, polygons.
@@ -160,6 +161,7 @@ def main() -> None:
     last_obj_ids = None
     last_mask_logits = None
     last_frame_rgb = None
+    last_frame_size = None
 
     def mouse_callback(event, x, y, flags, param):
         nonlocal points, labels
@@ -172,6 +174,45 @@ def main() -> None:
             labels.append(0)
             log(f"negative click: {x},{y}")
 
+    def start_tracking_from_points() -> None:
+        nonlocal tracking, initialized, last_obj_ids, last_mask_logits
+        if points:
+            tracking = True
+            initialized = False
+            last_obj_ids = None
+            last_mask_logits = None
+            log("tracking started/reset from current points")
+
+    def clear_prompts() -> None:
+        nonlocal tracking, initialized, last_obj_ids, last_mask_logits
+        points.clear()
+        labels.clear()
+        tracking = False
+        initialized = False
+        last_obj_ids = None
+        last_mask_logits = None
+        log("cleared prompts")
+
+    def handle_remote_input(message: dict) -> None:
+        action = message.get("action") or message.get("type") or message.get("data")
+        if action in ("input_point", "click"):
+            if last_frame_size is None:
+                log("remote click ignored: no frame size yet")
+                return
+            width, height = last_frame_size
+            x_norm = float(message.get("x", 0.5))
+            y_norm = float(message.get("y", 0.5))
+            x = int(max(0, min(width - 1, round(x_norm * max(1, width - 1)))))
+            y = int(max(0, min(height - 1, round(y_norm * max(1, height - 1)))))
+            label = int(message.get("label", 1))
+            points.append((x, y))
+            labels.append(1 if label >= 0 else 0)
+            log(f"remote {'positive' if label >= 0 else 'negative'} click: {x},{y}")
+        elif action in ("confirm_points", "space") or message.get("key") == "space" or message.get("data") == "space":
+            start_tracking_from_points()
+        elif action == "clear" or message.get("key") == "c":
+            clear_prompts()
+
     cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
     cv2.setMouseCallback(WINDOW_NAME, mouse_callback)
 
@@ -182,6 +223,10 @@ def main() -> None:
 
         try:
             header = json.loads(header_line.decode("utf-8"))
+            if header.get("type") == "input":
+                handle_remote_input(header)
+                continue
+
             width = int(header["width"])
             height = int(header["height"])
             byte_length = int(header["byteLength"])
@@ -189,6 +234,7 @@ def main() -> None:
             frame_bgr = i420_to_bgr(payload, width, height)
             frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
             last_frame_rgb = frame_rgb
+            last_frame_size = (width, height)
         except Exception as exc:
             log(f"frame read error: {exc}")
             continue
@@ -229,19 +275,9 @@ def main() -> None:
         key = cv2.waitKey(1) & 0xFF
         if key in (ord(" "), 13):
             if points:
-                tracking = True
-                initialized = False
-                last_obj_ids = None
-                last_mask_logits = None
-                log("tracking started/reset from current points")
+                start_tracking_from_points()
         elif key == ord("c"):
-            points.clear()
-            labels.clear()
-            tracking = False
-            initialized = False
-            last_obj_ids = None
-            last_mask_logits = None
-            log("cleared prompts")
+            clear_prompts()
         elif key in (ord("q"), 27):
             log("quit requested")
             break
