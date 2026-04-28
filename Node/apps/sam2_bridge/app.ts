@@ -186,8 +186,17 @@ class Sam2Bridge extends ApplicationController {
         );
 
         this.components.sam2InputReader?.on('data', (msg: { message: Buffer }) => {
+            this.log(`SAM2 input reader received ${msg.message?.byteLength ?? 0} byte(s).`);
             this.handleSam2Input(msg);
         });
+
+        this.scene.on('OnMessage', (msg: { networkId?: { a: number; b: number }; message?: Buffer }) => {
+            if (msg.networkId?.a === 0 && msg.networkId?.b === this.inputNetworkId) {
+                this.log(`SAM2 raw input message observed on NetworkId ${this.inputNetworkId}.`);
+            }
+        });
+
+        this.log(`SAM2 input listener registered on NetworkId ${this.inputNetworkId}.`);
 
         const shutdown = () => {
             if (this.shuttingDown) {

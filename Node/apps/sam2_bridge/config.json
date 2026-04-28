@@ -25,6 +25,7 @@
     }
   ],
   "resultNetworkId": 101,
+  "inputNetworkId": 102,
   "sam2": {
     "source": "sam2",
     "trackId": "ar_video",
